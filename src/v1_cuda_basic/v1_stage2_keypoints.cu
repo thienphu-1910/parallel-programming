@@ -1,4 +1,4 @@
-#include "v1_stage2_keypoints.h"
+#include "version_1/v1_stage2_keypoints.h"
 #include "v1_stage_common.cuh"
 
 #include <thrust/copy.h>

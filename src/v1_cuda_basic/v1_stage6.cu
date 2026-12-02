@@ -1,6 +1,4 @@
-// CUDA adaptation by Codex. Based on src/v0_sequential/v0_stage6_warp_blend.cpp
-// by THoangHa.
-
+#include "version_1/v1_stage6_warp_blend.h"
 #include "v0_sequential.h"
 #include "v1_stage_common.cuh"
 

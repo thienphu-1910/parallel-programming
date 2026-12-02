@@ -1,6 +1,10 @@
 #include "image_io.h"
 #include "v0_sequential.h"
 
+#ifdef ENABLE_CUDA
+#include "gpu_versions.cuh"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -15,6 +19,15 @@
 #include <utility>
 
 namespace {
+    #ifdef ENABLE_CUDA
+        constexpr int kMaxVersion = 1;
+        constexpr const char* kVersionArgument = "<0|1>";
+    #else
+        constexpr int kMaxVersion = 0;
+        constexpr const char* kVersionArgument = "0";
+    #endif
+
+
     struct Options {
         std::filesystem::path left;
         std::filesystem::path right;
@@ -28,7 +41,7 @@ namespace {
         std::cout
             << "Usage:\n  " << program
             << " <left_image> <right_image> <output.png>"
-            << " --version 0 [--runs N]\n";
+            << " --version " << kVersionArgument << " [--runs N]\n";
     }
 
     int parse_integer(std::string_view text, const char* option){
@@ -54,7 +67,7 @@ namespace {
     Options parse_options(int argc, char* argv[]){
         if (argc < 6) {
             throw std::invalid_argument(
-                "Expected three image paths and --version 0."
+                "Expected three image paths and a --version argument."
             );
         }
 
@@ -106,10 +119,14 @@ namespace {
             }
         }
 
-        if (!version_seen || options.version != 0) {
+        if (!version_seen) {
+            throw std::invalid_argument("Missing required --version argument.");
+        }
+
+        if (options.version < 0 || options.version > kMaxVersion) {
             throw std::invalid_argument(
-                "This executable currently supports --version 0 only."
-            );
+                std::string("Supported --version values for this build: ") +
+                kVersionArgument);
         }
 
         if (options.runs <= 0) {
@@ -146,8 +163,19 @@ int main(int argc, char* argv[]){
         const auto image_b =
             panorama::load_rgb_image(options.right);
 
+        auto run_pipeline = &panorama::v0_run_pipeline;
+        const char* version_label = "V0, single-threaded CPU";
+
+        #ifdef ENABLE_CUDA
+                if (options.version == 1) {
+                    panorama::v1_initialize_pipeline();
+                    run_pipeline = &panorama::v1_run_pipeline;
+                    version_label = "V1, basic CUDA";
+                }
+        #endif
+
         std::cout
-            << "Version: V0, single-threaded CPU\n"
+            << "Version: " << version_label << '\n'
             << "Image A: " << image_a.width
             << " x " << image_a.height << '\n'
             << "Image B: " << image_b.width
@@ -160,13 +188,8 @@ int main(int argc, char* argv[]){
                 << "for reported benchmarks.\n";
         }
 
-        // Warm-up result is discarded before measured runs.
-        {
-            const auto warmup =
-                panorama::v0_run_pipeline(image_a, image_b);
-
-            (void)warmup;
-        }
+        // Exercise the selected pipeline once before measuring it.
+        (void)run_pipeline(image_a, image_b);
 
         panorama::StageTimings accumulated{};
         double minimum_total_ms =
@@ -175,8 +198,7 @@ int main(int argc, char* argv[]){
         panorama::V0Result final_result;
 
         for (int run = 0; run < options.runs; ++run) {
-            auto result =
-                panorama::v0_run_pipeline(image_a, image_b);
+            auto result = run_pipeline(image_a, image_b);
 
             for (std::size_t stage = 0; stage < 6; ++stage) {
                 accumulated.stage_ms[stage] +=

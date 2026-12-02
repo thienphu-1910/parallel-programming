@@ -1,4 +1,4 @@
-#include "v1_stage3_descriptor.h"
+#include "version_1/v1_stage3_descriptor.h"
 #include "v1_stage_common.cuh"
 #include "brief_pattern.h"
 

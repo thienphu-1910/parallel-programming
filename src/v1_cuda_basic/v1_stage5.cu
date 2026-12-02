@@ -1,6 +1,4 @@
-// CUDA adaptation by Codex. Based on src/v0_sequential/v0_stage5_ransac.cpp
-// by Truong Cong Thien Phu.
-
+#include "version_1/v1_stage5_ransac.h"
 #include "v0_sequential.h"
 #include "v1_stage_common.cuh"
 
