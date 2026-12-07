@@ -30,6 +30,12 @@ namespace panorama {
                 kMatchRatioNumerator < kMatchRatioDenominator,
             "Matching ratio must be strictly between zero and one");
 
+        struct IsAccepted {
+            __host__ __device__ bool operator()(std::uint8_t flag) const {
+                return flag != 0;
+            }
+        };
+
         struct NearestTwo {
             std::size_t best_index;
             int best_distance;
@@ -228,12 +234,6 @@ namespace panorama {
             thrust::raw_pointer_cast(candidates.data()),
             thrust::raw_pointer_cast(accepted.data()));
         v1_detail::check_cuda(cudaGetLastError(), "V1 Stage 4 match filtering");
-
-        struct IsAccepted {
-            __host__ __device__ bool operator()(std::uint8_t flag) const {
-                return flag != 0;
-            }
-        };
 
         const auto policy = thrust::cuda::par.on(stream);
         const auto end = thrust::copy_if(
