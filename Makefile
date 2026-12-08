@@ -50,10 +50,15 @@ V1_HEADERS := include/gpu_versions.cuh \
 
 .PHONY: cuda
 
+V2_DIR := src/v2_cuda_opt1
+V2_SOURCES := $(V2_DIR)/v2_pipeline.cu $(V2_DIR)/v2_stage6.cu
+V2_HEADERS := include/version_2/v2_stage6_warp_blend.h
+CUDA_SOURCES := $(SOURCES) $(V1_SOURCES) $(V2_SOURCES)
+
+.PHONY: cuda
+
 cuda: $(CUDA_TARGET)
 
-# main.cpp uses ENABLE_CUDA to expose --version 1.
-# Keep the V0 sources in this executable because it also supports --version 0.
-$(CUDA_TARGET): $(SOURCES) $(V1_SOURCES) $(HEADERS) $(V1_HEADERS) Makefile
+$(CUDA_TARGET): $(CUDA_SOURCES) $(HEADERS) $(V1_HEADERS) $(V2_HEADERS) Makefile
 	$(NVCC) $(CPPFLAGS) $(NVCCFLAGS) -arch=$(CUDA_ARCH) -DENABLE_CUDA \
-		$(SOURCES) $(V1_SOURCES) -o $@
+		$(CUDA_SOURCES) -o $@

@@ -20,8 +20,8 @@
 
 namespace {
     #ifdef ENABLE_CUDA
-        constexpr int kMaxVersion = 1;
-        constexpr const char* kVersionArgument = "<0|1>";
+        constexpr int kMaxVersion = 2;
+        constexpr const char* kVersionArgument = "<0|1|2>";
     #else
         constexpr int kMaxVersion = 0;
         constexpr const char* kVersionArgument = "0";
@@ -167,11 +167,17 @@ int main(int argc, char* argv[]){
         const char* version_label = "V0, single-threaded CPU";
 
         #ifdef ENABLE_CUDA
+            if (options.version != 0) {
+                panorama::v1_initialize_pipeline();  // Both GPU versions use the same BRIEF pattern.
+
                 if (options.version == 1) {
-                    panorama::v1_initialize_pipeline();
                     run_pipeline = &panorama::v1_run_pipeline;
                     version_label = "V1, basic CUDA";
+                } else {
+                    run_pipeline = &panorama::v2_run_pipeline;
+                    version_label = "V2, tile-classified CUDA renderer";
                 }
+            }
         #endif
 
         std::cout
