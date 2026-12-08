@@ -7,7 +7,7 @@
 #include "version_1/v1_stage3_descriptor.h"
 #include "version_1/v1_stage4_matching.h"
 #include "version_1/v1_stage5_ransac.h"
-#include "version_2/v2_stage6_warp_blend.h"
+#include "optimisation/v2_stage6_warp_blend.h"
 
 #include <cuda_runtime.h>
 
