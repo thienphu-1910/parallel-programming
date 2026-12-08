@@ -52,7 +52,7 @@ V1_HEADERS := include/gpu_versions.cuh \
 
 V2_DIR := src/v2_cuda_opt1
 V2_SOURCES := $(V2_DIR)/v2_pipeline.cu $(V2_DIR)/v2_stage6.cu
-V2_HEADERS := include/version_2/v2_stage6_warp_blend.h
+V2_HEADERS := include/optimisation/v2_stage6_warp_blend.h
 CUDA_SOURCES := $(SOURCES) $(V1_SOURCES) $(V2_SOURCES)
 
 .PHONY: cuda
