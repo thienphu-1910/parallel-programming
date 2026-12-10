@@ -12,6 +12,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -20,8 +21,8 @@
 
 namespace {
     #ifdef ENABLE_CUDA
-        constexpr int kMaxVersion = 2;
-        constexpr const char* kVersionArgument = "<0|1|2>";
+        constexpr int kMaxVersion = 3;
+        constexpr const char* kVersionArgument = "<0|1|2|3>";
     #else
         constexpr int kMaxVersion = 0;
         constexpr const char* kVersionArgument = "0";
@@ -167,15 +168,22 @@ int main(int argc, char* argv[]){
         const char* version_label = "V0, single-threaded CPU";
 
         #ifdef ENABLE_CUDA
+            std::unique_ptr<panorama::V3OutputWorkspace> v3_workspace;
+
             if (options.version != 0) {
-                panorama::v1_initialize_pipeline();  // Both GPU versions use the same BRIEF pattern.
+                // All GPU versions use the same deterministic BRIEF pattern.
+                panorama::v1_initialize_pipeline();
 
                 if (options.version == 1) {
                     run_pipeline = &panorama::v1_run_pipeline;
                     version_label = "V1, basic CUDA";
-                } else {
+                } else if (options.version == 2) {
                     run_pipeline = &panorama::v2_run_pipeline;
                     version_label = "V2, tile-classified CUDA renderer";
+                } else {
+                    v3_workspace =
+                        std::make_unique<panorama::V3OutputWorkspace>();
+                    version_label = "V3, reusable pinned host output";
                 }
             }
         #endif
@@ -194,18 +202,25 @@ int main(int argc, char* argv[]){
                 << "for reported benchmarks.\n";
         }
 
-        // Exercise the selected pipeline once before measuring it.
-        (void)run_pipeline(image_a, image_b);
+        // Exercise the selected pipeline once before measuring it. V3 creates
+        // and registers its output allocation here, then reuses it below.
+        #ifdef ENABLE_CUDA
+            double v3_first_panorama_ms = 0.0;
+            if (v3_workspace) {
+                const auto& warmup = panorama::v3_run_pipeline(
+                    image_a, image_b, *v3_workspace);
+                v3_first_panorama_ms = warmup.timings.total_ms;
+            } else
+        #endif
+        {
+            (void)run_pipeline(image_a, image_b);
+        }
 
         panorama::StageTimings accumulated{};
         double minimum_total_ms =
             std::numeric_limits<double>::infinity();
 
-        panorama::V0Result final_result;
-
-        for (int run = 0; run < options.runs; ++run) {
-            auto result = run_pipeline(image_a, image_b);
-
+        auto accumulate_result = [&](const panorama::V0Result& result) {
             for (std::size_t stage = 0; stage < 6; ++stage) {
                 accumulated.stage_ms[stage] +=
                     result.timings.stage_ms[stage];
@@ -217,11 +232,32 @@ int main(int argc, char* argv[]){
                 minimum_total_ms,
                 result.timings.total_ms
             );
+        };
 
-            // Retain only the final panorama for saving.
-            if (run == options.runs - 1) {
-                final_result = std::move(result);
+        panorama::V0Result owned_final_result;
+        const panorama::V0Result* final_result = nullptr;
+
+        #ifdef ENABLE_CUDA
+            if (v3_workspace) {
+                for (int run = 0; run < options.runs; ++run) {
+                    const auto& result = panorama::v3_run_pipeline(
+                        image_a, image_b, *v3_workspace);
+                    accumulate_result(result);
+                }
+                final_result = &v3_workspace->result();
+            } else
+        #endif
+        {
+            for (int run = 0; run < options.runs; ++run) {
+                auto result = run_pipeline(image_a, image_b);
+                accumulate_result(result);
+
+                // Retain only the final panorama for saving.
+                if (run == options.runs - 1) {
+                    owned_final_result = std::move(result);
+                }
             }
+            final_result = &owned_final_result;
         }
 
         const double count = static_cast<double>(options.runs);
@@ -235,8 +271,16 @@ int main(int argc, char* argv[]){
         // Save once, after all measured runs finish.
         panorama::save_rgb_png(
             options.output,
-            final_result.panorama
+            final_result->panorama
         );
+
+        #ifdef ENABLE_CUDA
+            if (v3_workspace) {
+                // Saving has consumed the pinned bytes. Teardown is kept out of
+                // the pipeline mean and reported separately.
+                (void)v3_workspace->release_registration();
+            }
+        #endif
 
         constexpr std::array<const char*, 6> stage_names{
             "Preprocessing",
@@ -261,15 +305,31 @@ int main(int argc, char* argv[]){
             << "Pipeline total: "
             << accumulated.total_ms << " ms average\n"
             << "Pipeline minimum: "
-            << minimum_total_ms << " ms\n"
-            << "Keypoints A: " << final_result.keypoints_a << '\n'
-            << "Keypoints B: " << final_result.keypoints_b << '\n'
-            << "Matches: " << final_result.match_count << '\n'
+            << minimum_total_ms << " ms\n";
+
+        #ifdef ENABLE_CUDA
+            if (v3_workspace) {
+                std::cout
+                    << "First panorama (includes registration): "
+                    << v3_first_panorama_ms << " ms\n"
+                    << "Pinned host registrations: "
+                    << v3_workspace->registration_count() << '\n'
+                    << "Pinned registration setup: "
+                    << v3_workspace->registration_ms() << " ms\n"
+                    << "Pinned registration teardown: "
+                    << v3_workspace->unregistration_ms() << " ms\n";
+            }
+        #endif
+
+        std::cout
+            << "Keypoints A: " << final_result->keypoints_a << '\n'
+            << "Keypoints B: " << final_result->keypoints_b << '\n'
+            << "Matches: " << final_result->match_count << '\n'
             << "Inliers: "
-            << final_result.homography.inlier_count << '\n'
+            << final_result->homography.inlier_count << '\n'
             << "Panorama: "
-            << final_result.panorama.width << " x "
-            << final_result.panorama.height << '\n'
+            << final_result->panorama.width << " x "
+            << final_result->panorama.height << '\n'
             << "Saved: " << options.output.u8string() << '\n';
 
         return 0;

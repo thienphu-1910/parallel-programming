@@ -2,6 +2,7 @@
 // Only the tile classification and the two shortcuts change the render path.
 // The optional standalone benchmark links the original stages 1–5 and runs the complete pipeline.
 #include "optimisation/v2_stage6_warp_blend.h"
+#include "v2_stage6_internal.cuh"
 #include "../v1_cuda_basic/v1_stage_common.cuh"
 
 #include <algorithm>
@@ -10,6 +11,7 @@
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
+#include <string>
 
 namespace panorama {
     namespace {
@@ -367,17 +369,26 @@ namespace panorama {
         }
     }
 
-    // Inputs are the original packed RGB device buffers, each holding
-    // 3 * width * height bytes. The host homography maps B to A. This call
-    // returns the host panorama after the queued warp and download finish.
-    ImageRGB v2_stitch(const std::uint8_t* rgb_a, int width_a, int height_a,
-                       const std::uint8_t* rgb_b, int width_b, int height_b,
-                       const Homography& homography, cudaStream_t stream) {
+    namespace v2_detail {
+
+    void stitch_to_host(const std::uint8_t* rgb_a, int width_a, int height_a,
+                        const std::uint8_t* rgb_b, int width_b, int height_b,
+                        const Homography& homography,
+                        PrepareHostOutput prepare_output, void* output_context,
+                        cudaStream_t stream, const char* operation_prefix) {
+        const std::string prefix = operation_prefix != nullptr
+            ? operation_prefix
+            : "Stage 6";
+
         if (width_a <= 0 || height_a <= 0 || width_b <= 0 || height_b <= 0) {
-            throw std::invalid_argument("V2 Stage 6: image dimensions must be positive");
+            throw std::invalid_argument(
+                prefix + ": image dimensions must be positive");
         }
         if (!rgb_a || !rgb_b) {
-            throw std::invalid_argument("V2 Stage 6: missing RGB device buffer");
+            throw std::invalid_argument(prefix + ": missing RGB device buffer");
+        }
+        if (prepare_output == nullptr) {
+            throw std::invalid_argument(prefix + ": missing host output preparer");
         }
 
         const RgbView a{rgb_a, width_a, height_a};
@@ -385,24 +396,58 @@ namespace panorama {
         const CanvasGeometry geometry = plan_canvas(a, b, homography);
         const std::size_t bytes = 3 * static_cast<std::size_t>(geometry.width) * geometry.height;
 
-        ImageRGB output;
-        output.width = geometry.width;
-        output.height = geometry.height;
-        output.pixels.resize(bytes);
+        std::uint8_t* const host_output = prepare_output(
+            output_context, geometry.width, geometry.height, bytes, stream);
+        if (host_output == nullptr) {
+            throw std::runtime_error(prefix + ": host output preparer returned null");
+        }
 
         void* allocation = nullptr;
-        v1_detail::check_cuda(cudaMalloc(&allocation, bytes), "V2 Stage 6 allocate canvas");
+        const std::string allocate_operation = prefix + " allocate canvas";
+        v1_detail::check_cuda(
+            cudaMalloc(&allocation, bytes), allocate_operation.c_str());
         const std::unique_ptr<void, decltype(&cudaFree)> device_output(allocation, cudaFree);
 
         const dim3 block(v1_detail::kBlockSide, v1_detail::kBlockSide);
         const dim3 grid = v1_detail::image_grid(geometry.width, geometry.height);
         warp_blend_tiles<<<grid, block, 0, stream>>>(
             a, b, geometry, static_cast<std::uint8_t*>(device_output.get()));
-        v1_detail::check_cuda(cudaGetLastError(), "V2 Stage 6 warp and blend");
-        v1_detail::check_cuda(cudaMemcpyAsync(output.pixels.data(), device_output.get(), bytes,
-                                             cudaMemcpyDeviceToHost, stream),
-                              "V2 Stage 6 download canvas");
-        v1_detail::check_cuda(cudaStreamSynchronize(stream), "V2 Stage 6 finish canvas");
+        const std::string render_operation = prefix + " warp and blend";
+        v1_detail::check_cuda(cudaGetLastError(), render_operation.c_str());
+
+        const std::string download_operation = prefix + " download canvas";
+        v1_detail::check_cuda(
+            cudaMemcpyAsync(host_output, device_output.get(), bytes,
+                            cudaMemcpyDeviceToHost, stream),
+            download_operation.c_str());
+
+        const std::string finish_operation = prefix + " finish canvas";
+        v1_detail::check_cuda(
+            cudaStreamSynchronize(stream), finish_operation.c_str());
+    }
+
+    }  // namespace v2_detail
+
+    // Inputs are the original packed RGB device buffers, each holding
+    // 3 * width * height bytes. The host homography maps B to A. This call
+    // returns the host panorama after the queued warp and download finish.
+    ImageRGB v2_stitch(const std::uint8_t* rgb_a, int width_a, int height_a,
+                       const std::uint8_t* rgb_b, int width_b, int height_b,
+                       const Homography& homography, cudaStream_t stream) {
+        ImageRGB output;
+        const auto prepare_pageable = [](
+            void* context, int width, int height, std::size_t byte_count,
+            cudaStream_t) -> std::uint8_t* {
+                auto& image = *static_cast<ImageRGB*>(context);
+                image.width = width;
+                image.height = height;
+                image.pixels.resize(byte_count);
+                return image.pixels.data();
+            };
+
+        v2_detail::stitch_to_host(
+            rgb_a, width_a, height_a, rgb_b, width_b, height_b, homography,
+            prepare_pageable, &output, stream, "V2 Stage 6");
         return output;
     }
 }

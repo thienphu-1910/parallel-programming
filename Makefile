@@ -52,13 +52,19 @@ V1_HEADERS := include/gpu_versions.cuh \
 
 V2_DIR := src/v2_cuda_opt1
 V2_SOURCES := $(V2_DIR)/v2_pipeline.cu $(V2_DIR)/v2_stage6.cu
-V2_HEADERS := include/optimisation/v2_stage6_warp_blend.h
-CUDA_SOURCES := $(SOURCES) $(V1_SOURCES) $(V2_SOURCES)
+V2_HEADERS := include/optimisation/v2_stage6_warp_blend.h \
+              $(V2_DIR)/v2_stage6_internal.cuh
+
+V3_DIR := src/v3_cuda_opt2
+V3_SOURCES := $(V3_DIR)/v3_pipeline.cu $(V3_DIR)/v3_stage6.cu
+V3_HEADERS := include/optimisation/v3_stage6_warp_blend.h
+
+CUDA_SOURCES := $(SOURCES) $(V1_SOURCES) $(V2_SOURCES) $(V3_SOURCES)
 
 .PHONY: cuda
 
 cuda: $(CUDA_TARGET)
 
-$(CUDA_TARGET): $(CUDA_SOURCES) $(HEADERS) $(V1_HEADERS) $(V2_HEADERS) Makefile
+$(CUDA_TARGET): $(CUDA_SOURCES) $(HEADERS) $(V1_HEADERS) $(V2_HEADERS) $(V3_HEADERS) Makefile
 	$(NVCC) $(CPPFLAGS) $(NVCCFLAGS) -arch=$(CUDA_ARCH) -DENABLE_CUDA \
 		$(CUDA_SOURCES) -o $@
