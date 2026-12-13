@@ -194,7 +194,9 @@ int main(int argc, char* argv[]){
             << " x " << image_a.height << '\n'
             << "Image B: " << image_b.width
             << " x " << image_b.height << '\n'
-            << "Timed runs: " << options.runs << '\n';
+            << "Timed runs: " << options.runs << '\n'
+            << "Stage timer: " << (options.version == 0 ? "CPU wall clock" : "CUDA events")
+            << '\n';
 
         if (options.runs < 5) {
             std::cout

@@ -60,6 +60,41 @@ namespace panorama::v1_detail {
         }
     }
 
+    // Reuse one timing-enabled pair on the pipeline stream. An interval
+    // includes transfers and any idle gaps between its two event records.
+    class CudaStageTimer {
+        struct Event {
+            cudaEvent_t handle{};
+
+            Event() {
+                check_cuda(cudaEventCreate(&handle), "Create stage timing event");
+            }
+            ~Event() noexcept {
+                (void)cudaEventDestroy(handle);
+            }
+            Event(const Event&) = delete;
+            Event& operator=(const Event&) = delete;
+        };
+
+        cudaStream_t stream_;
+        Event start_, stop_;
+
+    public:
+        explicit CudaStageTimer(cudaStream_t stream) : stream_(stream) {}
+
+        void start() {
+            check_cuda(cudaEventRecord(start_.handle, stream_), "Record stage start");
+        }
+
+        double stop_ms(const char* operation) {
+            check_cuda(cudaEventRecord(stop_.handle, stream_), operation);
+            check_cuda(cudaEventSynchronize(stop_.handle), operation);
+            float ms = 0.0f;
+            check_cuda(cudaEventElapsedTime(&ms, start_.handle, stop_.handle), operation);
+            return static_cast<double>(ms);
+        }
+    };
+
     // Each .cu that uses this template gets its own private kernel instantiation.
     template <bool Horizontal>
     static __global__ void gaussian_pass(const float* input, float* output,

@@ -61,18 +61,9 @@ namespace panorama {
             std::size_t count = 0;
         };
 
-        // A kernel launch can return while the GPU is still working. Wait before
-        // reading the wall clock so each stage is charged for its own work.
-        void finish_stage(double& elapsed_ms, const CpuTimer& timer,
-                        const char* operation) {
-            v1_detail::check_cuda(cudaStreamSynchronize(pipeline_stream), operation);
-            elapsed_ms += timer.elapsed_ms();
-        }
-
-        ImageFeatures extract_features(const ImageRGB& input, StageTimings& timings) {
+        ImageFeatures extract_features(const ImageRGB& input, StageTimings& timings,
+                                       v1_detail::CudaStageTimer& timer) {
             ImageFeatures features;
-            CpuTimer timer;
-
             // ----- Stage 1: upload RGB and produce smoothed grayscale -----
             // This validates the dimensions, byte count, and allocation sizes.
             const std::size_t pixels = v1_stage1_pixel_count(input);
@@ -81,25 +72,24 @@ namespace panorama {
                 input.pixels.size(), "V1 allocate RGB image");
             auto smoothed = allocate_device<float>(pixels, "V1 allocate smoothed image");
 
-            v1_detail::check_cuda(
-                cudaMemcpyAsync(features.rgb.get(), input.pixels.data(),
-                                input.pixels.size(), cudaMemcpyHostToDevice,
-                                pipeline_stream),
-                "V1 upload RGB image");
-
             {
                 // Stage 1 uses this plane for the horizontal blur. After the
                 // vertical pass finishes, Stage 2 can reuse it as Harris scratch.
                 auto scratch = allocate_device<float>(pixels, "V1 allocate scratch image");
 
+                timer.start();
+                v1_detail::check_cuda(
+                    cudaMemcpyAsync(features.rgb.get(), input.pixels.data(),
+                                    input.pixels.size(), cudaMemcpyHostToDevice,
+                                    pipeline_stream),
+                    "V1 upload RGB image");
+
                 v1_launch_preprocess(features.rgb.get(), smoothed.get(), scratch.get(),
                                     input.width, input.height, pipeline_stream);
 
-                finish_stage(timings.stage_ms[0], timer, "V1 finish Stage 1");
+                timings.stage_ms[0] += timer.stop_ms("V1 finish Stage 1");
 
                 // ----- Stage 2: detect and rank Harris keypoints -----
-                timer.reset();
-
                 constexpr int margin = v1_detail::kHarrisMargin;
                 const int interior_width = std::max(0, input.width - 2 * margin);
                 const int interior_height = std::max(0, input.height - 2 * margin);
@@ -123,29 +113,27 @@ namespace panorama {
                     features.keypoints = allocate_device<Keypoint>(
                         keypoint_capacity, "V1 allocate keypoints");
 
+                    timer.start();
                     features.count = v1_detect_keypoints(
                         smoothed.get(), input.width, input.height,
                         xx.get(), yy.get(), xy.get(), scratch.get(),
                         candidates.get(), features.keypoints.get(), pipeline_stream);
+                    timings.stage_ms[1] += timer.stop_ms("V1 finish Stage 2");
                 }
-
-                // With no eligible interior pixels, features.count remains zero,
-                // matching v1_detect_keypoints' small-image behavior.
-                finish_stage(timings.stage_ms[1], timer, "V1 finish Stage 2");
+                // An empty interior launches no detector and contributes zero time.
             }
 
             // ----- Stage 3: build one 256-bit descriptor per retained point -----
-            timer.reset();
-
             features.descriptors = allocate_device<std::uint32_t>(
                 features.count * kBriefWords, "V1 allocate BRIEF descriptors");
 
             // The existing launcher accepts zero keypoints and returns immediately.
+            timer.start();
             v1_launch_descriptors(smoothed.get(), input.width, input.height,
                                 features.keypoints.get(), features.count,
                                 features.descriptors.get(), pipeline_stream);
 
-            finish_stage(timings.stage_ms[2], timer, "V1 finish Stage 3");
+            timings.stage_ms[2] += timer.stop_ms("V1 finish Stage 3");
 
             // smoothed is released here. RGB, keypoints, and descriptors move
             // back to the caller through ImageFeatures.
@@ -163,29 +151,30 @@ namespace panorama {
     }
 
     V0Result v1_run_pipeline(const ImageRGB& image_a, const ImageRGB& image_b) {
+        // Create timing events outside the end-to-end interval.
+        v1_detail::CudaStageTimer timer(pipeline_stream);
         CpuTimer total_timer;
         V0Result result{};
 
         {
             // Stage timings 1–3 accumulate the work on BOTH input images.
-            auto a = extract_features(image_a, result.timings);
-            auto b = extract_features(image_b, result.timings);
+            auto a = extract_features(image_a, result.timings, timer);
+            auto b = extract_features(image_b, result.timings, timer);
 
             result.keypoints_a = a.count;
             result.keypoints_b = b.count;
 
             // ----- Stage 4: match A descriptors against B descriptors -----
-            CpuTimer timer;
-
             // Each A descriptor can produce at most one accepted match.
             auto matches = allocate_device<Match>(a.count, "V1 allocate matches");
 
+            timer.start();
             result.match_count = v1_match_descriptors(
                 a.descriptors.get(), a.count,
                 b.descriptors.get(), b.count,
                 matches.get(), pipeline_stream);
 
-            finish_stage(result.timings.stage_ms[3], timer, "V1 finish Stage 4");
+            result.timings.stage_ms[3] = timer.stop_ms("V1 finish Stage 4");
 
             if (result.match_count < 4) {
                 throw std::runtime_error(
@@ -198,14 +187,13 @@ namespace panorama {
             b.descriptors.reset();
 
             // ----- Stage 5: estimate the homography mapping B into A -----
-            timer.reset();
-
+            timer.start();
             result.homography = v1_estimate_homography(
                 a.keypoints.get(), a.count,
                 b.keypoints.get(), b.count,
                 matches.get(), result.match_count, pipeline_stream);
 
-            finish_stage(result.timings.stage_ms[4], timer, "V1 finish Stage 5");
+            result.timings.stage_ms[4] = timer.stop_ms("V1 finish Stage 5");
 
             if (!result.homography.valid) {
                 throw std::runtime_error(
@@ -221,15 +209,14 @@ namespace panorama {
             b.keypoints.reset();
 
             // ----- Stage 6: warp and blend the ORIGINAL color images -----
-            timer.reset();
-
+            timer.start();
             result.panorama = v1_stitch(
                 a.rgb.get(), image_a.width, image_a.height,
                 b.rgb.get(), image_b.width, image_b.height,
                 result.homography, pipeline_stream);
 
             // v1_stitch already checks the stream and downloads the host image.
-            result.timings.stage_ms[5] = timer.elapsed_ms();
+            result.timings.stage_ms[5] = timer.stop_ms("V1 finish Stage 6");
         }
 
         // Match V0's timing boundary: intermediate buffers are released

@@ -57,37 +57,29 @@ struct ImageFeatures {
     std::size_t count = 0;
 };
 
-void finish_stage(double& elapsed_ms, const CpuTimer& timer,
-                  const char* operation) {
-    v1_detail::check_cuda(cudaStreamSynchronize(pipeline_stream), operation);
-    elapsed_ms += timer.elapsed_ms();
-}
-
-ImageFeatures extract_features(const ImageRGB& input, StageTimings& timings) {
+ImageFeatures extract_features(const ImageRGB& input, StageTimings& timings,
+                               v1_detail::CudaStageTimer& timer) {
     ImageFeatures features;
-    CpuTimer timer;
-
     const std::size_t pixels = v1_stage1_pixel_count(input);
 
     features.rgb = allocate_device<std::uint8_t>(
         input.pixels.size(), "V3 allocate RGB image");
     auto smoothed = allocate_device<float>(pixels, "V3 allocate smoothed image");
 
-    v1_detail::check_cuda(
-        cudaMemcpyAsync(features.rgb.get(), input.pixels.data(),
-                        input.pixels.size(), cudaMemcpyHostToDevice,
-                        pipeline_stream),
-        "V3 upload RGB image");
-
     {
         auto scratch = allocate_device<float>(pixels, "V3 allocate scratch image");
+
+        timer.start();
+        v1_detail::check_cuda(
+            cudaMemcpyAsync(features.rgb.get(), input.pixels.data(),
+                            input.pixels.size(), cudaMemcpyHostToDevice,
+                            pipeline_stream),
+            "V3 upload RGB image");
 
         v1_launch_preprocess(features.rgb.get(), smoothed.get(), scratch.get(),
                              input.width, input.height, pipeline_stream);
 
-        finish_stage(timings.stage_ms[0], timer, "V3 finish Stage 1");
-
-        timer.reset();
+        timings.stage_ms[0] += timer.stop_ms("V3 finish Stage 1");
 
         constexpr int margin = v1_detail::kHarrisMargin;
         const int interior_width = std::max(0, input.width - 2 * margin);
@@ -110,25 +102,25 @@ ImageFeatures extract_features(const ImageRGB& input, StageTimings& timings) {
             features.keypoints = allocate_device<Keypoint>(
                 keypoint_capacity, "V3 allocate keypoints");
 
+            timer.start();
             features.count = v1_detect_keypoints(
                 smoothed.get(), input.width, input.height,
                 xx.get(), yy.get(), xy.get(), scratch.get(),
                 candidates.get(), features.keypoints.get(), pipeline_stream);
+            timings.stage_ms[1] += timer.stop_ms("V3 finish Stage 2");
         }
-
-        finish_stage(timings.stage_ms[1], timer, "V3 finish Stage 2");
+        // An empty interior launches no detector and contributes zero time.
     }
-
-    timer.reset();
 
     features.descriptors = allocate_device<std::uint32_t>(
         features.count * kBriefWords, "V3 allocate BRIEF descriptors");
 
+    timer.start();
     v1_launch_descriptors(smoothed.get(), input.width, input.height,
                           features.keypoints.get(), features.count,
                           features.descriptors.get(), pipeline_stream);
 
-    finish_stage(timings.stage_ms[2], timer, "V3 finish Stage 3");
+    timings.stage_ms[2] += timer.stop_ms("V3 finish Stage 3");
     return features;
 }
 
@@ -137,6 +129,8 @@ ImageFeatures extract_features(const ImageRGB& input, StageTimings& timings) {
 const V0Result& v3_run_pipeline(const ImageRGB& image_a,
                                 const ImageRGB& image_b,
                                 V3OutputWorkspace& workspace) {
+    // Create timing events outside the end-to-end interval.
+    v1_detail::CudaStageTimer timer(pipeline_stream);
     CpuTimer total_timer;
     V0Result& result = workspace.result_;
 
@@ -149,22 +143,21 @@ const V0Result& v3_run_pipeline(const ImageRGB& image_a,
     result.match_count = 0;
 
     {
-        auto a = extract_features(image_a, result.timings);
-        auto b = extract_features(image_b, result.timings);
+        auto a = extract_features(image_a, result.timings, timer);
+        auto b = extract_features(image_b, result.timings, timer);
 
         result.keypoints_a = a.count;
         result.keypoints_b = b.count;
 
-        CpuTimer timer;
-
         auto matches = allocate_device<Match>(a.count, "V3 allocate matches");
 
+        timer.start();
         result.match_count = v1_match_descriptors(
             a.descriptors.get(), a.count,
             b.descriptors.get(), b.count,
             matches.get(), pipeline_stream);
 
-        finish_stage(result.timings.stage_ms[3], timer, "V3 finish Stage 4");
+        result.timings.stage_ms[3] = timer.stop_ms("V3 finish Stage 4");
 
         if (result.match_count < 4) {
             throw std::runtime_error(
@@ -175,14 +168,13 @@ const V0Result& v3_run_pipeline(const ImageRGB& image_a,
         a.descriptors.reset();
         b.descriptors.reset();
 
-        timer.reset();
-
+        timer.start();
         result.homography = v1_estimate_homography(
             a.keypoints.get(), a.count,
             b.keypoints.get(), b.count,
             matches.get(), result.match_count, pipeline_stream);
 
-        finish_stage(result.timings.stage_ms[4], timer, "V3 finish Stage 5");
+        result.timings.stage_ms[4] = timer.stop_ms("V3 finish Stage 5");
 
         if (!result.homography.valid) {
             throw std::runtime_error(
@@ -196,15 +188,14 @@ const V0Result& v3_run_pipeline(const ImageRGB& image_a,
         a.keypoints.reset();
         b.keypoints.reset();
 
-        timer.reset();
-
+        timer.start();
         v3_stitch(
             a.rgb.get(), image_a.width, image_a.height,
             b.rgb.get(), image_b.width, image_b.height,
             result.homography, workspace, pipeline_stream);
 
         // v3_stitch synchronizes after downloading directly into workspace.
-        result.timings.stage_ms[5] = timer.elapsed_ms();
+        result.timings.stage_ms[5] = timer.stop_ms("V3 finish Stage 6");
     }
 
     result.timings.total_ms = total_timer.elapsed_ms();
