@@ -12,7 +12,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
-#include <vector>
 
 namespace panorama {
     namespace {
@@ -48,28 +47,40 @@ namespace panorama {
 
         // Duplicate draws consume RNG values, so samples must use the same
         // sequential xorshift stream and rejection order as V0.
-        std::vector<Sample> make_samples(unsigned count) {
-            std::vector<Sample> samples(kRansacIterations);
+        // Generate the same deterministic sample sequence as V0.
+        __global__ void generate_samples(
+            Sample* samples,
+            unsigned count
+        ) {
+            if (blockIdx.x != 0 || threadIdx.x != 0) {
+                return;
+            }
+
             std::uint32_t state = kRansacSeed;
 
-            for (Sample& sample : samples) {
+            for (int trial = 0; trial < kRansacIterations; ++trial) {
+                Sample& sample = samples[trial];
                 unsigned filled = 0;
+
                 while (filled < kSampleSize) {
                     state ^= state << 13;
                     state ^= state >> 17;
                     state ^= state << 5;
+
                     const unsigned candidate = state % count;
 
                     unsigned i = 0;
-                    while (i < filled && sample.indices[i] != candidate) {
+
+                    while (i < filled &&
+                        sample.indices[i] != candidate) {
                         ++i;
                     }
+
                     if (i == filled) {
                         sample.indices[filled++] = candidate;
                     }
                 }
             }
-            return samples;
         }
 
         // Keep V0's separate operations in device code so CUDA contraction
@@ -183,8 +194,9 @@ namespace panorama {
             return add_product(row[0] * p.x, row[1], p.y) + row[2];
         }
 
-        // V0's normalized least-squares fit with h33 = 1. The same fit handles
-        // the four-point device hypotheses and the final host refit.
+        // V0's normalized least-squares fit with h33 = 1.
+        // The same device function handles four-point hypotheses
+        // and final refinement using all winning inliers.
         __host__ __device__ bool fit_homography(const Correspondence* data,
                                                unsigned count,
                                                Matrix& result) {
@@ -234,6 +246,34 @@ namespace panorama {
             }
             result = h;
             return true;
+        }
+
+        struct RefitResult {
+            Matrix model;
+            bool valid;
+        };
+
+        // Refit the winning homography using all accepted inliers.
+        __global__ void refit_homography_kernel(
+            const Correspondence* inliers,
+            unsigned inlier_count,
+            RefitResult* result
+        ) {
+            if (blockIdx.x != 0 || threadIdx.x != 0) {
+                return;
+            }
+
+            RefitResult output{};
+
+            if (inlier_count >= kMinInliers) {
+                output.valid = fit_homography(
+                    inliers,
+                    inlier_count,
+                    output.model
+                );
+            }
+
+            result[0] = output;
         }
 
         __host__ __device__ bool is_inlier(const Matrix& h, const Correspondence& c) {
@@ -369,13 +409,23 @@ namespace panorama {
             return {};
         }
 
-        const auto samples = make_samples(count);
-        thrust::device_vector<Sample> device_samples(samples.size());
-        thrust::device_vector<Hypothesis> hypotheses(samples.size());
-        v1_detail::check_cuda(cudaMemcpyAsync(thrust::raw_pointer_cast(device_samples.data()),
-                                             samples.data(), samples.size() * sizeof(Sample),
-                                             cudaMemcpyHostToDevice, stream),
-                              "V1 Stage 5 upload samples");
+        thrust::device_vector<Sample> device_samples(
+            kRansacIterations
+        );
+
+        thrust::device_vector<Hypothesis> hypotheses(
+            kRansacIterations
+        );
+
+        generate_samples<<<1, 1, 0, stream>>>(
+            thrust::raw_pointer_cast(device_samples.data()),
+            count
+        );
+
+        v1_detail::check_cuda(
+            cudaGetLastError(),
+            "V1 Stage 5 generate samples"
+        );
 
         evaluate_hypotheses<<<kRansacIterations, kThreadsPerBlock, 0, stream>>>(
             thrust::raw_pointer_cast(data.data()), count,
@@ -403,18 +453,52 @@ namespace panorama {
         const auto inlier_end = thrust::copy_if(policy, data.begin(), data.end(), inliers.begin(),
                                                 IsInlier{winner.model});
         const auto inlier_count = static_cast<unsigned>(inlier_end - inliers.begin());
-        std::vector<Correspondence> host_inliers(inlier_count);
-        v1_detail::check_cuda(cudaMemcpyAsync(host_inliers.data(), thrust::raw_pointer_cast(inliers.data()),
-                                             host_inliers.size() * sizeof(Correspondence),
-                                             cudaMemcpyDeviceToHost, stream),
-                              "V1 Stage 5 copy inliers for refit");
-        v1_detail::check_cuda(cudaStreamSynchronize(stream), "V1 Stage 5 collect inliers");
+        thrust::device_vector<RefitResult> device_refit(1);
 
-        Matrix refined{};
-        if (!fit_homography(host_inliers.data(), inlier_count, refined)) {
+        refit_homography_kernel<<<1, 1, 0, stream>>>(
+            thrust::raw_pointer_cast(inliers.data()),
+            inlier_count,
+            thrust::raw_pointer_cast(device_refit.data())
+        );
+
+        v1_detail::check_cuda(
+            cudaGetLastError(),
+            "V1 Stage 5 refit homography"
+        );
+
+        RefitResult host_refit{};
+
+        v1_detail::check_cuda(
+            cudaMemcpyAsync(
+                &host_refit,
+                thrust::raw_pointer_cast(device_refit.data()),
+                sizeof(RefitResult),
+                cudaMemcpyDeviceToHost,
+                stream
+            ),
+            "V1 Stage 5 download refined homography"
+        );
+
+        v1_detail::check_cuda(
+            cudaStreamSynchronize(stream),
+            "V1 Stage 5 finish homography refinement"
+        );
+
+        if (!host_refit.valid) {
             return {};
         }
-        const auto final_count = thrust::count_if(policy, data.begin(), data.end(), IsInlier{refined});
+
+        const Matrix refined = host_refit.model;
+
+        // Recompute the final inlier count using the refined homography.
+        // This preserves the same validation procedure as V0.
+        const auto final_count = thrust::count_if(
+            policy,
+            data.begin(),
+            data.end(),
+            IsInlier{refined}
+        );
+
         if (final_count < kMinInliers) {
             return {};
         }
