@@ -7,6 +7,8 @@
 **CSC14120 – Parallel Programming**  
 **Final Project – Group 04**
 
+[Video Demo](youtube.com/watch?v=fPOJ-FyfYC8&feature=youtu.be)
+
 ---
 
 ## 1. Setup Instructions
