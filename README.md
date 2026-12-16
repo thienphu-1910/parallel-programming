@@ -1,273 +1,604 @@
-# Panorama Stitching
+# Panorama Image Stitching using CUDA
 
-## 1. Team Participants
+**Vietnam National University, Ho Chi Minh City**  
+**University of Science**  
+**Faculty of Information Technology**
 
-- Hà Thư Hoàng - 23127367
-- Trương Công Thiên Phú - 23127455
+**CSC14120 – Parallel Programming**  
+**Final Project – Group 04**
 
-## Implementation status
+---
 
-V0 implements the complete single-threaded C++ pipeline. The current executable supports `--version 0`. CUDA V1, V2, and V3, the cross-version verifier, and the final-report notebook/PDF are placeholders.
+## 1. Setup Instructions
 
-The implemented methods are grayscale conversion and separable Gaussian smoothing, Harris keypoints, 256-bit BRIEF descriptors, exhaustive Hamming matching with a strict 0.8 ratio test and mutual checking, deterministic RANSAC, and inverse bilinear warping with feather blending. RANSAC uses 2,000 iterations, a 3-pixel threshold, and at least 8 inliers. Its normalized eight-parameter fit uses normal equations with `h33 = 1`.
+### 1.1 Software Requirements
 
-The homography maps image B (right) into image A's (left) coordinate system.
+| Software             | Requirement                |
+| -------------------- | -------------------------- |
+| Operating System     | Linux / Google Colab       |
+| Programming Language | C++17 and CUDA C++         |
+| C++ Compiler         | GCC/G++ with C++17 support |
+| CUDA Toolkit         | CUDA 12.6.3 recommended    |
+| CUDA Compiler        | NVCC                       |
+| Build System         | GNU Make                   |
+| GPU Profiler         | NVIDIA Nsight Systems      |
+| Version Control      | Git                        |
+| Python               | Python 3                   |
 
-## Get the development source
+### 1.2 Libraries and Dependencies
+
+#### C++ and CUDA Libraries
+
+| Library              | Purpose                                               |
+| -------------------- | ----------------------------------------------------- |
+| CUDA Runtime API     | GPU execution, memory management and synchronization  |
+| NVIDIA Thrust        | Parallel sorting, reduction, compaction and selection |
+| C++ Standard Library | Data structures, mathematical operations and timing   |
+| stb_image            | Input image loading                                   |
+| stb_image_write      | Output panorama generation                            |
+
+The following libraries are included in the repository:
+
+```text
+third_party/
+├── stb_image.h
+└── stb_image_write.h
+```
+
+CUDA Runtime and NVIDIA Thrust are provided by the CUDA Toolkit.
+
+The stitching executable does not require OpenCV or other external
+image processing libraries.
+
+#### Python Libraries
+
+The following Python libraries are used for dataset preparation,
+validation, benchmarking and result visualization in the notebook.
+
+| Library     | Purpose                                      |
+| ----------- | -------------------------------------------- |
+| NumPy       | Numerical computation                        |
+| Pandas      | Result processing and comparison tables      |
+| Matplotlib  | Performance charts and visualization         |
+| Pillow      | Image loading and pixel-level validation     |
+| OpenCV      | Dataset preparation and synthetic validation |
+| pillow-heif | HEIC/HEIF image decoding                     |
+| IPython     | Interactive notebook execution               |
+
+Install the Python dependencies if necessary.
 
 ```bash
-git clone --branch dev --single-branch https://github.com/thienphu-1910/parallel-programming.git
+python3 -m pip install numpy pandas matplotlib pillow \
+    opencv-python-headless pillow-heif ipython jupyter
+```
+
+### 1.3 Clone the Repository
+
+Download the latest source code and dataset from the `dev_v1` branch.
+
+```bash
+git clone --branch dev_v1 --single-branch https://github.com/thienphu-1910/parallel-programming.git
+```
+
+Navigate to the project directory.
+
+```bash
 cd parallel-programming
 ```
 
-Update an existing `dev` checkout with:
+To update an existing repository:
 
 ```bash
-git pull --ff-only origin dev
+git switch dev_v1
+git pull --ff-only origin dev_v1
 ```
 
-Git downloads files committed to the branch. The notebook also supports building from the submitted source bundle.
+The repository contains all source files, header files, build
+configurations, supporting scripts and prepared input images.
 
-## Build and run
+### 1.4 Dataset Setup
 
-V0 requires a C++17 compiler and Make. Image I/O uses the bundled stb headers. The Makefile uses `-std=c++17 -O3 -Wall -Wextra -pedantic`.
+The complete dataset is included directly in the GitHub repository
+and automatically downloaded during repository cloning.
 
-### Windows PowerShell
+No additional dataset download or manual image preparation is required.
 
-Use the MSYS2 UCRT64 toolchain with `g++` and `mingw32-make` on `PATH`. The local toolchain directory is `C:\msys64\ucrt64\bin`. Run from the project root:
+| Scene     | Directory          | Filename Prefix |
+| --------- | ------------------ | --------------- |
+| Classroom | `site1_indoor`     | `indoor`        |
+| Street    | `site2_outdoor`    | `outdoor`       |
+| Skyline   | `site3_custom`     | `skyline`       |
+| Apartment | `challenging_pair` | `flats`         |
+
+Each scene contains three prepared image resolutions.
+
+| Resolution | Dimensions  | Directory          |
+| ---------- | ----------- | ------------------ |
+| 720p       | 1280 × 720  | `small_1280x720`   |
+| 1080p      | 1920 × 1080 | `medium_1920x1080` |
+| 4K         | 3840 × 2160 | `large_3840x2160`  |
+
+The dataset follows the directory structure below.
+
+```text
+dataset/
+├── site1_indoor/
+├── site2_outdoor/
+├── site3_custom/
+└── challenging_pair/
+```
+
+Each scene directory follows the same organization.
+
+```text
+site1_indoor/
+├── raw/
+├── small_1280x720/
+│   ├── indoor_left_1280x720.jpg
+│   └── indoor_right_1280x720.jpg
+├── medium_1920x1080/
+│   ├── indoor_left_1920x1080.jpg
+│   └── indoor_right_1920x1080.jpg
+└── large_3840x2160/
+    ├── indoor_left_3840x2160.jpg
+    └── indoor_right_3840x2160.jpg
+```
+
+### 1.5 Linux Environment Setup
+
+Install the required build tools on Ubuntu-based systems.
+
+```bash
+sudo apt update
+sudo apt install -y build-essential git python3-pip
+```
+
+Install a compatible NVIDIA driver and CUDA Toolkit for GPU execution.
+
+Official installation resources:
+
+- [CUDA Toolkit](https://developer.nvidia.com/cuda-toolkit)
+- [CUDA Installation Guide for Linux](https://docs.nvidia.com/cuda/cuda-installation-guide-linux/)
+- [NVIDIA Nsight Systems](https://developer.nvidia.com/nsight-systems)
+
+Verify the installed environment.
+
+```bash
+nvidia-smi
+nvcc --version
+g++ --version
+make --version
+nsys --version
+```
+
+### 1.6 Google Colab Setup
+
+Google Colab is the recommended environment for reproducing
+the final experiments.
+
+1. Open the submitted final report notebook in Google Colab.
+2. Select **Runtime → Change runtime type**.
+3. Select **T4 GPU**.
+4. Save the runtime configuration.
+5. Select **Runtime → Run all**.
+
+The notebook automatically downloads the latest `dev_v1` branch,
+retrieves the dataset, compiles the executable and executes
+the benchmark experiments.
+
+---
+
+## 2. Compilation Commands
+
+All compilation commands must be executed from the project root
+directory containing the `Makefile`.
+
+### 2.1 Compile All Versions
+
+The following command compiles the complete project for the
+NVIDIA Tesla T4 GPU.
+
+```bash
+make -B cuda TARGET=stitch_cpu CUDA_TARGET=stitch CUDA_ARCH=sm_75
+```
+
+The compilation generates a unified executable named `stitch`
+supporting all four implementations.
+
+| Version | Implementation                  |
+| ------- | ------------------------------- |
+| V0      | Sequential CPU                  |
+| V1      | Basic CUDA                      |
+| V2      | Tile-based Warping and Blending |
+| V3      | Reusable Pinned Host Memory     |
+
+The compilation uses:
+
+| Compiler Option | Purpose                               |
+| --------------- | ------------------------------------- |
+| `-std=c++17`    | Enable C++17 features                 |
+| `-O3`           | Enable compiler optimizations         |
+| `-arch=sm_75`   | Target NVIDIA Turing GPU architecture |
+| `-DENABLE_CUDA` | Enable CUDA implementations           |
+| `-B`            | Force recompilation through Make      |
+
+Verify the executable.
+
+```bash
+./stitch --help
+```
+
+Expected output:
+
+```text
+Usage:
+  ./stitch <left_image> <right_image> <output.png> --version <0|1|2|3> [--runs N]
+```
+
+For a different NVIDIA GPU architecture, modify `CUDA_ARCH`
+according to the GPU's compute capability and installed CUDA Toolkit.
+
+### 2.2 Compile V0 Only
+
+For systems without an NVIDIA GPU or CUDA Toolkit, the sequential
+CPU implementation can be compiled separately.
+
+#### Linux
+
+```bash
+make -B TARGET=stitch_cpu
+```
+
+Verify the executable.
+
+```bash
+./stitch_cpu --help
+```
+
+#### Windows PowerShell
+
+Using MSYS2 UCRT64 with `g++` and `mingw32-make` available on PATH:
 
 ```powershell
-mingw32-make -B
-if ($LASTEXITCODE -ne 0) { throw "Build failed." }
-
-.\stitch.exe `
-    dataset/site1_indoor/medium_1920x1080/indoor_left_1920x1080.jpg `
-    dataset/site1_indoor/medium_1920x1080/indoor_right_1920x1080.jpg `
-    outputs/panoramas/site1_indoor/medium_1920x1080/indoor_v0.png `
-    --version 0 --runs 5
+mingw32-make -B TARGET=stitch_cpu.exe
 ```
 
-### Linux or Colab
+Verify the executable.
 
-Use `g++` and `make`, supplied by `build-essential` on Ubuntu.
+```powershell
+.\stitch_cpu.exe --help
+```
+
+The CPU-only executable supports `--version 0`.
+
+---
+
+## 3. Execution Instructions
+
+### 3.1 Command-Line Interface
+
+All four implementations use the following command-line format.
 
 ```bash
-make -B && ./stitch \
-    dataset/site1_indoor/medium_1920x1080/indoor_left_1920x1080.jpg \
+./stitch <left_image> <right_image> <output.png> --version <0|1|2|3> [--runs N]
+```
+
+| Argument        | Description                                                            |
+| --------------- | ---------------------------------------------------------------------- |
+| `<left_image>`  | Path to reference image A                                              |
+| `<right_image>` | Path to image B, which is transformed into image A's coordinate system |
+| `<output.png>`  | Destination of the resulting panorama                                  |
+| `--version`     | Select the implementation version                                      |
+| `--runs`        | Number of measured pipeline executions, default 5                      |
+
+The output filename must have a lowercase `.png` extension.
+
+The program automatically creates missing output directories.
+
+Each execution performs one warm-up followed by the specified
+number of measured pipeline executions.
+
+Use at least five measured executions for performance benchmarking.
+
+### 3.2 V0 – Sequential CPU
+
+Run the sequential implementation using the Classroom 1080p pair.
+
+```bash
+./stitch dataset/site1_indoor/medium_1920x1080/indoor_left_1920x1080.jpg \
     dataset/site1_indoor/medium_1920x1080/indoor_right_1920x1080.jpg \
-    outputs/panoramas/site1_indoor/medium_1920x1080/indoor_v0.png \
-    --version 0 --runs 5
+    indoor_1080p_v0.png --version 0 --runs 5
 ```
 
-### Command-line interface
+For the CPU-only build:
+
+```bash
+./stitch_cpu dataset/site1_indoor/medium_1920x1080/indoor_left_1920x1080.jpg \
+    dataset/site1_indoor/medium_1920x1080/indoor_right_1920x1080.jpg \
+    indoor_1080p_v0.png --version 0 --runs 5
+```
+
+### 3.3 V1 – Basic CUDA
+
+Run the basic CUDA implementation using the same input pair.
+
+```bash
+./stitch dataset/site1_indoor/medium_1920x1080/indoor_left_1920x1080.jpg \
+    dataset/site1_indoor/medium_1920x1080/indoor_right_1920x1080.jpg \
+    indoor_1080p_v1.png --version 1 --runs 5
+```
+
+### 3.4 V2 – Tile-based Warping and Blending
+
+Run the first optimized CUDA implementation.
+
+```bash
+./stitch dataset/site1_indoor/medium_1920x1080/indoor_left_1920x1080.jpg \
+    dataset/site1_indoor/medium_1920x1080/indoor_right_1920x1080.jpg \
+    indoor_1080p_v2.png --version 2 --runs 5
+```
+
+### 3.5 V3 – Reusable Pinned Host Memory
+
+Run the second optimized CUDA implementation.
+
+```bash
+./stitch dataset/site1_indoor/medium_1920x1080/indoor_left_1920x1080.jpg \
+    dataset/site1_indoor/medium_1920x1080/indoor_right_1920x1080.jpg \
+    indoor_1080p_v3.png --version 3 --runs 5
+```
+
+### 3.6 Additional Execution Examples
+
+#### Street – 720p
+
+```bash
+./stitch dataset/site2_outdoor/small_1280x720/outdoor_left_1280x720.jpg \
+    dataset/site2_outdoor/small_1280x720/outdoor_right_1280x720.jpg \
+    outdoor_720p_v3.png --version 3 --runs 5
+```
+
+#### Skyline – 4K
+
+```bash
+./stitch dataset/site3_custom/large_3840x2160/skyline_left_3840x2160.jpg \
+    dataset/site3_custom/large_3840x2160/skyline_right_3840x2160.jpg \
+    skyline_4k_v3.png --version 3 --runs 5
+```
+
+#### Apartment – 1080p
+
+```bash
+./stitch dataset/challenging_pair/medium_1920x1080/flats_left_1920x1080.jpg \
+    dataset/challenging_pair/medium_1920x1080/flats_right_1920x1080.jpg \
+    flats_1080p_v3.png --version 3 --runs 5
+```
+
+### 3.7 GPU Profiling
+
+NVIDIA Nsight Systems can be used to collect GPU kernel execution
+times and memory transfer measurements.
+
+Generate a profiling report for V3 using the Skyline 4K pair.
+
+```bash
+nsys profile --trace=cuda --force-overwrite=true \
+    -o skyline_4k_v3 \
+    ./stitch \
+    dataset/site3_custom/large_3840x2160/skyline_left_3840x2160.jpg \
+    dataset/site3_custom/large_3840x2160/skyline_right_3840x2160.jpg \
+    skyline_4k_v3_profile.png \
+    --version 3 --runs 5
+```
+
+Display GPU activity statistics.
+
+```bash
+nsys stats --report cuda_gpu_trace skyline_4k_v3.nsys-rep
+```
+
+Export profiling results to CSV.
+
+```bash
+nsys stats --report cuda_gpu_trace \
+    --format csv skyline_4k_v3.nsys-rep \
+    > skyline_4k_v3_trace.csv
+```
+
+Profiling experiments are performed separately from ordinary
+benchmark executions to avoid introducing profiler overhead
+into end-to-end performance comparisons.
+
+---
+
+## 4. Hardware Requirements
+
+### 4.1 Reference Hardware Configuration
+
+The GPU experiments were conducted using Google Colab with
+the following reference hardware configuration.
+
+| Component               | Specification             |
+| ----------------------- | ------------------------- |
+| Execution Platform      | Google Colab              |
+| GPU Model               | NVIDIA Tesla T4           |
+| GPU Architecture        | Turing                    |
+| CUDA Compute Capability | 7.5                       |
+| GPU Memory              | 16 GB GDDR6               |
+| CUDA Compilation Target | `sm_75`                   |
+| Host Memory             | 12 GB or more recommended |
+| CPU Architecture        | x86-64                    |
+
+### 4.2 Hardware Requirements by Version
+
+| Version | CPU Required | NVIDIA GPU Required | CUDA Toolkit Required |
+| ------- | ------------ | ------------------- | --------------------- |
+| V0      | Yes          | No                  | No                    |
+| V1      | Yes          | Yes                 | Yes                   |
+| V2      | Yes          | Yes                 | Yes                   |
+| V3      | Yes          | Yes                 | Yes                   |
+
+V0 can operate independently using the CPU-only build.
+
+V1, V2 and V3 require a compatible CUDA-capable NVIDIA GPU,
+NVIDIA driver and CUDA Toolkit.
+
+### 4.3 Memory Requirements
+
+Memory consumption depends on the input resolution, number of
+detected features and dimensions of the output panorama.
+
+The processing pipeline requires memory for:
+
+- Original RGB input images.
+- Grayscale and Gaussian-filtered images.
+- Harris response maps.
+- Keypoints and BRIEF descriptors.
+- Feature matching results.
+- RANSAC hypotheses and inlier information.
+- Output panorama buffers.
+- Intermediate GPU processing buffers.
+
+V3 additionally requires sufficient host memory to accommodate
+the registered pinned output buffer.
+
+Large output panoramas may require substantially more memory
+than either original input image.
+
+The reported hardware configuration is a reference environment.
+The minimum memory requirement depends on the input images and
+resulting panorama geometry.
+
+Verify the available GPU memory using:
+
+```bash
+nvidia-smi --query-gpu=name,memory.total,memory.free --format=csv
+```
+
+---
+
+## 5. Expected Outputs
+
+### 5.1 Panorama Images
+
+Each successful execution generates one RGB panorama in PNG format.
+
+The four Classroom example commands produce the following files.
 
 ```text
-./stitch <left_image> <right_image> <output.png> --version 0 [--runs N]
+indoor_1080p_v0.png
+indoor_1080p_v1.png
+indoor_1080p_v2.png
+indoor_1080p_v3.png
 ```
 
-- `--runs` defaults to 5. Each invocation also performs one untimed warm-up.
-- Output must end in `.png`. Missing parent directories are created.
-- `--help` prints usage. Invalid inputs and unsuccessful homography/panorama estimation produce a nonzero exit code.
-- Smaller repetition counts are supported for debugging. Reported benchmarks use at least five timed runs.
+The panorama dimensions are determined dynamically from the
+estimated homography and output bounding box.
 
-## Dataset and preparation
+The expected panorama should contain:
 
-Download the raw photographs and prepared images from the [team Drive folder](https://drive.google.com/drive/folders/1Saplb-gGh9_TM0MExYXlqH89Je0stNu9?usp=sharing). Place the prepared `dataset/` directory at the project root. Shared-folder access and capture records should be confirmed for submission.
+- Image A in the reference coordinate system.
+- Image B transformed into image A's coordinate system.
+- Blended overlapping regions.
+- Black pixels in regions outside both projected images.
 
-| Site folder | Pair prefix | Scene |
-|---|---|---|
-| `site1_indoor` | `indoor` | Classroom |
-| `site2_outdoor` | `outdoor` | Street-facing buildings |
-| `site3_custom` | `skyline` | Skyline and a nearby building |
-| `challenging_pair` | `flats` | Apartment building behind foliage |
+The GPU implementations are expected to produce panoramas
+consistent with the sequential CPU reference.
 
-| Size folder | Input dimensions |
-|---|---|
-| `small_1280x720` | 1280 × 720 |
-| `medium_1920x1080` | 1920 × 1080 |
-| `large_3840x2160` | 3840 × 2160 |
+### 5.2 Console Output
 
-Prepared filenames follow `<prefix>_<left|right>_<width>x<height>.jpg`. For example, the custom-site 1080p pair is `skyline_left_1920x1080.jpg` and `skyline_right_1920x1080.jpg`.
+Each execution reports the following information.
 
-Put originals in each site's `raw/` folder using `<prefix>_left` and `<prefix>_right` stems. The resize script accepts PNG, JPG/JPEG, and HEIC/HEIF. Each pair needs exactly one file for each side.
+| Output Field     | Description                             |
+| ---------------- | --------------------------------------- |
+| Version          | Selected implementation                 |
+| Image A          | Dimensions of the first input image     |
+| Image B          | Dimensions of the second input image    |
+| Timed runs       | Number of measured executions           |
+| Stage timer      | CPU wall clock or CUDA events           |
+| Stage 1          | Average preprocessing time              |
+| Stage 2          | Average keypoint detection time         |
+| Stage 3          | Average descriptor extraction time      |
+| Stage 4          | Average feature matching time           |
+| Stage 5          | Average homography estimation time      |
+| Stage 6          | Average warping and blending time       |
+| Pipeline total   | Average end-to-end execution time       |
+| Pipeline minimum | Minimum measured execution time         |
+| Keypoints A      | Number of detected keypoints in image A |
+| Keypoints B      | Number of detected keypoints in image B |
+| Matches          | Number of accepted feature matches      |
+| Inliers          | Number of RANSAC inliers                |
+| Panorama         | Output panorama dimensions              |
+| Saved            | Output image location                   |
 
-Create a Python environment and prepare the images on Windows:
+V3 additionally reports the following measurements.
 
-```powershell
-py -3 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install opencv-python-headless numpy pillow pillow-heif
-.\.venv\Scripts\python.exe scripts/image_resize.py
-```
+| Output Field                 | Description                                         |
+| ---------------------------- | --------------------------------------------------- |
+| First panorama               | First execution time, including memory registration |
+| Pinned host registrations    | Number of host memory registrations                 |
+| Pinned registration setup    | Memory registration overhead                        |
+| Pinned registration teardown | Memory unregistration overhead                      |
 
-On Linux:
+All execution times are reported in milliseconds.
 
-```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install opencv-python-headless numpy pillow pillow-heif
-.venv/bin/python scripts/image_resize.py
-```
+### 5.3 Sample Console Output
 
-The script makes a centered 16:9 crop and generates every resolution directly from that crop. It uses area interpolation for downsampling, cubic interpolation for upsampling, and JPEG quality 95. HEIC/HEIF decoding includes EXIF orientation correction.
-
-To replace prepared images or process a single site:
-
-```powershell
-.\.venv\Scripts\python.exe scripts/image_resize.py --overwrite
-.\.venv\Scripts\python.exe scripts/image_resize.py --site dataset/site2_outdoor --overwrite
-```
-
-The build uses the committed BRIEF pattern. To regenerate the header with the generator's fixed seed:
-
-```bash
-python scripts/generate_brief_pattern.py
-```
-
-The script automatically writes `include/brief_pattern.h`. Use the same pattern across compared versions.
-
-## Batch benchmarking
-
-The runner uses Python's standard library and the C++ toolchain. From the project root:
-
-```powershell
-python scripts/benchmark_runner.py --runs 5
-```
-
-On Linux, use `python3`. The runner builds the pipeline and the separate quality diagnostic, then processes four pairs at three resolutions. It checks input dimensions and hashes, preserves logs and executables, and runs additional quality diagnostics after the timed batch.
+The following example is taken from the recorded V3
+Classroom 1080p experiment on an NVIDIA Tesla T4.
 
 ```text
-outputs/benchmarks/<batch_id>/
-├── metadata.json
-├── build.log
-├── quality_build.log
-├── timings.csv
-├── results.csv
-├── stitch.exe or stitch
-├── quality.exe or quality
-└── per-case execution and diagnostic logs
-
-outputs/panoramas/<site>/<size_folder>/<batch_id>/<prefix>_v0.png
+Version: V3, reusable pinned host output
+Image A: 1920 x 1080
+Image B: 1920 x 1080
+Timed runs: 5
+Stage timer: CUDA events
+Stage 1 (Preprocessing): 3.351 ms average
+Stage 2 (Keypoint detection): 2.377 ms average
+Stage 3 (Descriptor extraction): 0.198 ms average
+Stage 4 (Matching): 0.336 ms average
+Stage 5 (Homography estimation): 7.974 ms average
+Stage 6 (Warping and blending): 6.572 ms average
+Pipeline total: 27.353 ms average
+Pipeline minimum: 24.603 ms
+First panorama (includes registration): 41.175 ms
+Pinned host registrations: 1
+Pinned registration setup: 0.781 ms
+Pinned registration teardown: 0.449 ms
+Keypoints A: 510
+Keypoints B: 392
+Matches: 155
+Inliers: 144
+Panorama: 3086 x 1596
+Saved: indoor_1080p_v3.png
 ```
 
-Results include stage means, end-to-end mean and minimum, feature counts, inlier ratio, and inlier reprojection RMSE. Failed cases retain a failure status. The runner exits nonzero if a pipeline case fails or its quality diagnostic is unavailable.
+Actual execution times may vary depending on the hardware,
+available memory, system workload and runtime environment.
 
-CPU timings use `std::chrono::high_resolution_clock`. Disk loading, saving, Python orchestration, and additional quality diagnostics are outside the measured pipeline. End-to-end time includes intermediate-buffer cleanup. V0 reports zero host–device transfers and an unavailable CUDA kernel time.
+### 5.4 Profiling Outputs
 
-Comparison experiments run V0 and GPU versions in the same Colab GPU session. The runner records GPU identity with each result. Enable its Colab/GPU requirement with:
+The Nsight Systems profiling example generates the following files.
 
-```bash
-python3 scripts/benchmark_runner.py --runs 5 --require-colab-gpu
-```
+| File                        | Description                            |
+| --------------------------- | -------------------------------------- |
+| `skyline_4k_v3.nsys-rep`    | NVIDIA Nsight Systems profiling report |
+| `skyline_4k_v3_trace.csv`   | Exported CUDA activity measurements    |
+| `skyline_4k_v3_profile.png` | Panorama generated during profiling    |
 
-## Midterm notebook
+### 5.5 Notebook Outputs
 
-Open [Midterm_Project_Report.ipynb](notebooks/Midterm_Project_Report.ipynb) in Colab or Jupyter. It contains saved V0 results, synthetic ground-truth validation, panoramas, timing charts, an Amdahl estimate, dataset documentation, and a GPU plan.
+Executing the complete final report notebook generates:
 
-1. Make source available through the notebook's Git mode or submitted-bundle mode. Submitted mode expects the build root at `/content/midterm_submission/src`, or the path specified by `SUBMITTED_ROOT`.
-2. Make the prepared dataset available. The setup accepts a dataset ZIP when required images are missing.
-3. Execute all cells from top to bottom. The notebook builds and runs the C++ implementation.
-4. Save the executed notebook with its outputs. Synchronize numerical discussion with the saved execution.
+- Panorama images for all four implementations.
+- Per-stage execution time tables.
+- Average and minimum pipeline execution times.
+- GPU correctness validation tables.
+- Kernel and memory transfer measurements.
+- Speedup comparison tables.
+- Performance visualization charts.
+- Side-by-side panorama galleries.
+- Exported benchmark results and execution logs.
 
-The notebook uses OpenCV, NumPy, Matplotlib, and IPython. For local notebook execution:
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install opencv-python-headless numpy matplotlib ipython jupyter
-.\.venv\Scripts\python.exe -m jupyter notebook notebooks/Midterm_Project_Report.ipynb
-```
-
-Synthetic validation compares the estimated B-to-A homography against a known transformation on a fixed point grid. Inlier RMSE measures the fit to selected feature correspondences. The report includes both measures and panorama previews for visual assessment.
-
-The current report has administrative fields awaiting confirmation and timing discussion requiring synchronization with its latest saved output. Source-file author/adaptation headers and fresh execution with the final submitted source bundle remain submission checks.
-
-## Project organization
-
-```
-CSC14120_Panorama_Stitching/
-├── README.md                           # Setup, build, CLI usage, hardware specs, and YouTube link
-├── Makefile                            # Compiles current V0 .cpp sources
-│
-├── notebooks/
-│   ├── Midterm_Project_Report.ipynb    # Executed midterm report
-│   ├── Final_Report.ipynb              # Final-report placeholder
-│   └── Final_Report.pdf                # Final PDF placeholder
-│
-├── dataset/                            # Self-captured 16:9 image pairs across 3 resolutions
-│   ├── site1_indoor/
-│   │   ├── raw/                       # Original image pair
-│   │   ├── small_1280x720/             # indoor_left/right_1280x720.jpg
-│   │   ├── medium_1920x1080/           # indoor_left/right_1920x1080.jpg
-│   │   └── large_3840x2160/            # left.jpg, right.jpg
-│   ├── site2_outdoor/
-│   │   ├── small_1280x720/
-│   │   ├── medium_1920x1080/
-│   │   └── large_3840x2160/
-│   ├── site3_custom/
-│   │   ├── small_1280x720/
-│   │   ├── medium_1920x1080/
-│   │   └── large_3840x2160/
-│   └── challenging_pair/               # Apartment building and foreground foliage
-│       ├── small_1280x720/
-│       ├── medium_1920x1080/
-│       └── large_3840x2160/
-│
-├── include/                            # Shared headers and GPU placeholders
-│   ├── common.h                        # Image, descriptor, match, and timing types
-│   ├── deterministic_tables.h          # Gaussian coefficients
-│   ├── brief_pattern.h                 # Fixed BRIEF sampling pairs
-│   ├── image_io.h                      # Wrapper for image loading/saving (excluded from timers)
-│   ├── timer.h                         # std::chrono CPU timer
-│   ├── verifier.h                      # Cross-version verifier placeholder
-│   ├── v0_sequential.h                 # Declarations for V0 single-thread C++ pipeline
-│   └── gpu_versions.cuh                # GPU interface placeholder
-│
-├── src/                                # Implementation files (.cpp, .cu)
-│   ├── main.cpp                        # CLI parser (--version, --runs), warm-up, and timing reporter
-│   ├── image_io.cpp                    # Image file read/write implementation
-│   ├── verifier.cpp                    # Cross-version verifier placeholder
-│   │
-│   ├── v0_sequential/                  # Version 0: Single-threaded C/C++ reference implementation
-│   │   ├── v0_pipeline.cpp             # Orchestrates Stages 1-6 with std::chrono per-stage timers
-│   │   ├── v0_stage1_preprocess.cpp    # Greyscale conversion & separable Gaussian blur
-│   │   ├── v0_stage2_keypoints.cpp     # Harris response, NMS, and Top-K selection
-│   │   ├── v0_stage3_descriptor.cpp    # 256-bit binary descriptor extraction
-│   │   ├── v0_stage4_matching.cpp      # Brute-force Hamming distance, ratio test, cross-check
-│   │   ├── v0_stage5_ransac.cpp        # Normalized fitting, RANSAC, and refinement
-│   │   └── v0_stage6_warp_blend.cpp    # Canvas bounding box, inverse bilinear warp, feathering
-│   │
-│   ├── v1_cuda_basic/                  # Planned V1; current files are placeholders
-│   │   ├── v1_pipeline.cu
-│   │   ├── v1_stages_1_to_3.cu
-│   │   └── v1_stages_4_to_6.cu
-│   │
-│   ├── v2_cuda_opt1/                   # Planned first optimization
-│   │   └── v2_pipeline.cu              # Placeholder
-│   │
-│   └── v3_cuda_opt2/                   # Planned second optimization
-│       └── v3_pipeline.cu              # Placeholder
-│
-├── third_party/                        # External single-header libraries (must be cited in report)
-│   ├── stb_image.h                     # Lightweight image loader
-│   └── stb_image_write.h               # Lightweight image writer
-│
-├── scripts/
-│   ├── image_resize.py                # Raw image decoding, cropping, and resizing
-│   ├── generate_brief_pattern.py      # Writes include/brief_pattern.h
-│   ├── benchmark_runner.py            # V0 batch measurements and diagnostics
-│   ├── benchmark_quality.cpp          # Untimed V0 homography/inlier diagnostics
-│   ├── prepare_dataset.py             # Placeholder
-│   └── run_benchmarks.sh              # Placeholder
-│
-└── outputs/                            # Generated panoramas and profiling logs
-    ├── panoramas/                      # Grouped by site, size, and benchmark batch
-    ├── benchmarks/                     # Logs, CSV tables, metadata, and archived executables
-    ├── validation/                     # Synthetic correctness evidence
-    └── profiles/                       # Reserved for GPU profiling evidence
-```
-
-## References and assistance
-
-- Harris and Stephens, *A Combined Corner and Edge Detector*, 1988. [Publication](https://www.bmva.org/bmvc/1988/avc-88-023.html)
-- Calonder et al., *BRIEF: Binary Robust Independent Elementary Features*, 2010. [Authors' project](https://www.epfl.ch/labs/cvlab/research/descriptors-and-keypoints/research-detect-brief/)
-- Fischler and Bolles, *Random Sample Consensus*, 1981. [Publication](https://doi.org/10.1145/358669.358692)
-- Image I/O uses `stb_image` and `stb_image_write`, with their bundled notices retained. [stb repository](https://github.com/nothings/stb)
-
-OpenAI ChatGPT/Codex assisted with implementation proposals, explanations, debugging, benchmark and validation code, and report drafting. The team reviews the code and remains responsible for its behavior, results, and source attribution.
+The notebook prints the locations of the generated results
+archive and full-resolution panorama images after execution.
